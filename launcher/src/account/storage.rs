@@ -26,8 +26,9 @@ pub(super) fn marked(text: &str, keep: bool) -> Result<String, String> {
 impl Layered {
     /// Hold the same operation lock as Play, refresh and sign-out, then the
     /// hand-back lock. Never hold the file lock over a wallet prompt.
-    pub(super) fn choose(&self, uuid: &str, keep: bool, path: &Path) -> Result<(), String> {
+    pub(super) fn choose(&self, key: &str, keep: bool, path: &Path) -> Result<(), String> {
         let _operation = session::lock(self)?;
+        let uuid = key.strip_prefix("elyby:").unwrap_or(key);
         if uuid.len() != 32
             || !uuid.bytes().all(|b| b.is_ascii_hexdigit())
             || !Accounts::read_from(path)?
@@ -38,21 +39,23 @@ impl Layered {
             return Err(tr("That account isn't signed in.").into());
         }
         self.keychain_writes(|| {
-            let before = self.file.entry(uuid)?;
+            let before = self.file.entry(key)?;
             let unavailable = || tr("Unlock the desktop keyring and reopen Horizon to change sign-in storage.").to_string();
             if keep {
                 let text = match before {
                     Some(text) => text,
-                    None => self.ask(|wallet| wallet.get(uuid)).map_err(|_| unavailable())?
+                    None => self.ask(|wallet| wallet.get(key)).map_err(|_| unavailable())?
                         .ok_or_else(unavailable)?,
                 };
-                if serde_json::from_str::<Secrets>(&text).is_err() {
+                let readable = serde_json::from_str::<Secrets>(&text).is_ok()
+                    || serde_json::from_str::<elyby::Secrets>(&text).is_ok();
+                if !readable {
                     return Err(tr("Could not read the saved sign-in. Sign in again.").into());
                 }
                 // Publish before removing the old copy. The file always wins,
                 // even if the wallet is locked or the process stops here.
-                self.park(uuid, &marked(&text, true)?)?;
-                if self.ask(|wallet| wallet.delete(uuid)).is_err() {
+                self.park(key, &marked(&text, true)?)?;
+                if self.ask(|wallet| wallet.delete(key)).is_err() {
                     return Err(tr("Saved for Game Mode. The keyring was unavailable and may still hold an older copy.").into());
                 }
             } else if let Some(text) = before {
@@ -60,8 +63,8 @@ impl Layered {
                     return Err(tr("That account isn't signed in.").into());
                 }
                 let secret = marked(&text, false)?;
-                self.ask(|wallet| wallet.set(uuid, &secret)).map_err(|_| unavailable())?;
-                self.unpark(uuid, Some(text))?;
+                self.ask(|wallet| wallet.set(key, &secret)).map_err(|_| unavailable())?;
+                self.unpark(key, Some(text))?;
             }
             Ok(())
         })

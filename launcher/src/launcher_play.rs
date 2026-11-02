@@ -1243,8 +1243,20 @@ impl Launcher {
 
     pub(crate) fn re_sign_in(&mut self, uuid: &str) {
         if let Some(account) = self.accounts.find(uuid).cloned() {
-            self.begin_sign_in(Some(account));
+            if account.provider == account::Provider::ElyBy {
+                self.begin_ely_sign_in(Some(account));
+            } else {
+                self.begin_sign_in(Some(account));
+            }
         }
+    }
+
+    /// Opens the Ely.by login sheet, to add an account or sign an existing one in again.
+    pub(crate) fn begin_ely_sign_in(&mut self, target: Option<account::Account>) {
+        self.ely_cancel();
+        self.ely_sign_in_target = target;
+        self.ely_screen_open = true;
+        self.ely_state = None;
     }
 
     pub(crate) fn begin_sign_in(&mut self, target: Option<account::Account>) {

@@ -206,7 +206,12 @@ fn profile_face_with(
         .skin
         .as_ref()
         .map(|(url, _)| url.clone())
-        .or_else(|| session_skin(&account.uuid, cache, fetch));
+        .or_else(|| {
+            // Mojang's session server has no Ely.by profiles; use the UUID default skin there.
+            (account.provider == crate::account::Provider::Microsoft)
+                .then(|| session_skin(&account.uuid, cache, fetch))
+                .flatten()
+        });
     if let Some(url) = &url {
         // Public Minecraft texture URLs only, fetched over https whatever scheme the session
         // server answered with; never send credentials to a skin host.
@@ -313,6 +318,7 @@ mod tests {
         let mut account = crate::account::Account {
             name: "TestPlayer".into(),
             uuid: "00000000000000000000000000000000".into(),
+            provider: crate::account::Provider::Microsoft,
             skin: Some((
                 "https://textures.minecraft.net/texture/abc".into(),
                 "classic".into(),
@@ -384,6 +390,7 @@ mod tests {
         let account = crate::account::Account {
             name: "Notch".into(),
             uuid: uuid.into(),
+            provider: crate::account::Provider::Microsoft,
             skin: None,
             cape: None,
         };
@@ -431,6 +438,7 @@ mod tests {
         let account = crate::account::Account {
             name: "TestPlayer".into(),
             uuid: "00000000000000000000000000000000".into(),
+            provider: crate::account::Provider::Microsoft,
             skin: Some((
                 "http://textures.minecraft.net/texture/abc123".into(),
                 "classic".into(),
@@ -469,6 +477,7 @@ mod tests {
         let account = crate::account::Account {
             name: "TestPlayer".into(),
             uuid: "00000000000000000000000000000000".into(),
+            provider: crate::account::Provider::Microsoft,
             skin: Some((
                 "https://textures.minecraft.net/texture/abc".into(),
                 "classic".into(),

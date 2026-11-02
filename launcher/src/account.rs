@@ -7,13 +7,17 @@
 //! output.
 //!
 //! The owner gate ([`launch`]): the launcher starts the game only while an account in it owns
-//! Minecraft: Java Edition, as other launchers do, and the game plays as the selected account.
-//! The game binary itself, its harnesses and the servers don't go through the launcher's gate.
+//! Minecraft: Java Edition, as other launchers do, and the game plays as the selected account. An
+//! Ely.by account ([`elyby`]) plays without a Microsoft account. The game binary itself, its
+//! harnesses and the servers don't go through the launcher's gate.
 //!
 //! The Azure app (client ID) is Horizon's own and is configuration: `HORIZON_MSA_CLIENT_ID` at
 //! build time, or at run time to override it. Without one, sign-in says it is not configured.
+pub mod elyby;
 pub mod session;
 mod storage;
+#[cfg(test)]
+mod http;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -817,12 +821,31 @@ fn owns_game(ep: &Endpoints, token: &str) -> Result<bool, ServiceError> {
         }))
 }
 
+/// Which account service an account signs in through.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    /// Microsoft and the Minecraft services (vanilla).
+    #[default]
+    Microsoft,
+    /// Ely.by's Yggdrasil-compatible authserver (`elyby.rs`).
+    ElyBy,
+}
+impl Provider {
+    pub fn is_microsoft(&self) -> bool {
+        matches!(self, Self::Microsoft)
+    }
+}
+
 /// A Minecraft profile, as the launcher shows and remembers it (no secrets).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Account {
     /// The profile UUID without dashes.
     pub uuid: String,
     pub name: String,
+    /// The account service this profile belongs to; omitted for Microsoft accounts.
+    #[serde(default, skip_serializing_if = "Provider::is_microsoft")]
+    pub provider: Provider,
     /// The active skin's URL (textures.minecraft.net) and model ("classic" or "slim").
     #[serde(default)]
     pub skin: Option<(String, String)>,
@@ -863,6 +886,7 @@ fn profile(ep: &Endpoints, token: &str) -> Result<Option<Account>, ServiceError>
     Ok(Some(Account {
         uuid: uuid.replace('-', "").to_lowercase(),
         name,
+        provider: Provider::Microsoft,
         skin: active("skins").and_then(|s| {
             Some((
                 str_field(&s, "url")?,
@@ -1102,9 +1126,10 @@ pub trait SecretStore: Send + Sync {
     }
     fn set(&self, key: &str, secret: &str) -> Result<(), String>;
     fn delete(&self, key: &str) -> Result<(), String>;
-    /// Only the layered Linux store can move a saved sign-in across sessions.
+    /// Only the layered Linux store can move a saved sign-in across sessions. `key` is the
+    /// account's secret-store key (`secret_key`).
     #[cfg(target_os = "linux")]
-    fn keep_for_game_mode(&self, _uuid: &str, _keep: bool) -> Result<(), String> {
+    fn keep_for_game_mode(&self, _key: &str, _keep: bool) -> Result<(), String> {
         Err(crate::i18n::tr("Sign-in storage is unavailable in this launcher.").into())
     }
     /// False for memory: secrets are gone when the launcher closes.
@@ -2313,8 +2338,8 @@ impl SecretStore for Layered {
         true
     }
     #[cfg(target_os = "linux")]
-    fn keep_for_game_mode(&self, uuid: &str, keep: bool) -> Result<(), String> {
-        self.choose(uuid, keep, &Accounts::path())
+    fn keep_for_game_mode(&self, key: &str, keep: bool) -> Result<(), String> {
+        self.choose(key, keep, &Accounts::path())
     }
     // The keyring's: without it, two launcher processes on Linux both renew one sign-in.
     fn lock_file(&self) -> Option<PathBuf> {
@@ -2412,6 +2437,67 @@ pub struct Accounts {
     /// `offline_selected` and `looks` are dropped on read.
     #[serde(default, rename = "offline", skip_serializing)]
     old_offline: Vec<String>,
+    /// The player chose Microsoft, Ely.by or offline at first start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provider_chosen: bool,
+    /// The player chose to play offline, without an account (single player, LAN and
+    /// offline-mode servers, under the name the game made up).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline_play: bool,
+}
+
+/// Who plays, as the quick switch lists them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Player {
+    /// A Microsoft account, by UUID.
+    Microsoft(String),
+    /// An Ely.by account, by UUID.
+    ElyBy(String),
+    /// No account: the game's own made-up name, online servers refused.
+    Offline,
+}
+
+impl Player {
+    /// The UUID the account is known by; empty for the offline player, who has none.
+    pub fn uuid(&self) -> &str {
+        match self {
+            Player::Microsoft(uuid) | Player::ElyBy(uuid) => uuid,
+            Player::Offline => "",
+        }
+    }
+}
+
+pub(crate) fn elyby_key(uuid: &str) -> String {
+    format!("elyby:{uuid}")
+}
+
+/// The key an account's secrets are kept under in the secret store.
+pub fn secret_key(provider: Provider, uuid: &str) -> String {
+    match provider {
+        Provider::Microsoft => uuid.to_owned(),
+        Provider::ElyBy => elyby_key(uuid),
+    }
+}
+
+pub(crate) fn elyby_secrets_in(store: &dyn SecretStore, uuid: &str) -> Option<elyby::Secrets> {
+    store
+        .get(&elyby_key(uuid))
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+}
+
+/// The name the game made up for the offline player, kept in `horizon-player.txt` next to
+/// `options.txt` in `home`; none before the game has run there.
+pub fn offline_game_name(home: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(home.join("horizon-player.txt")).ok()?;
+    let name = text
+        .lines()
+        .find_map(|line| line.trim_end_matches('\r').strip_prefix("name:"))?
+        .trim();
+    ((3..=16).contains(&name.chars().count())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    .then(|| name.to_string())
 }
 
 /// The secrets an account keeps in `store`, if it still has them there.
@@ -2541,26 +2627,28 @@ impl Accounts {
     fn keep_sign_in(
         &mut self,
         store: &dyn SecretStore,
-        account: Account,
+        mut account: Account,
         secrets: &Secrets,
     ) -> Result<(), String> {
+        account.provider = Provider::Microsoft;
         store.set(
             &account.uuid,
             &serde_json::to_string(secrets).map_err(|e| e.to_string())?,
         )?;
         self.selected = Some(account.uuid.clone());
+        self.offline_play = false;
         match self.accounts.iter_mut().find(|a| a.uuid == account.uuid) {
             Some(a) => *a = account,
             None => self.accounts.push(account),
         }
         Ok(())
     }
-    /// Whether an account here owned the game at its last check (the keychain's answer, no
-    /// request): what Play needs.
+    /// Whether a Microsoft account here owned the game at its last check (the keychain's
+    /// answer, no request): what Microsoft Play and downloads need.
     pub fn has_owner(&self, store: &dyn SecretStore) -> bool {
         // The selected account first: it owning the game ends the search after one account's
         // item, without waiting for any other keychain reads.
-        let selected = self.selected();
+        let selected = self.selected().filter(|a| a.provider == Provider::Microsoft);
         if let Some(account) = selected {
             if secrets_in(store, &account.uuid).is_some_and(|s| s.owns) {
                 return true;
@@ -2569,7 +2657,7 @@ impl Accounts {
         let rest: Vec<&str> = self
             .accounts
             .iter()
-            .filter(|a| Some(*a) != selected)
+            .filter(|a| a.provider == Provider::Microsoft && Some(*a) != selected)
             .map(|a| a.uuid.as_str())
             .collect();
         if rest.is_empty() {
@@ -2582,13 +2670,98 @@ impl Accounts {
         store.any_matching(&rest, &mut owns)
     }
 
+    /// Who plays now: the selected account, or the offline player when the player chose it.
+    pub fn player(&self) -> Option<Player> {
+        if self.offline_play {
+            return Some(Player::Offline);
+        }
+        let account = self.selected()?;
+        Some(match account.provider {
+            Provider::Microsoft => Player::Microsoft(account.uuid.clone()),
+            Provider::ElyBy => Player::ElyBy(account.uuid.clone()),
+        })
+    }
+
+    /// Keeps a new or renewed Ely.by account, its secrets in the store, and selects it.
+    pub fn add_elyby(
+        &mut self,
+        store: &dyn SecretStore,
+        profile: elyby::Profile,
+        secrets: &elyby::Secrets,
+    ) -> Result<(), String> {
+        let _operation = session::lock(store)?;
+        self.keep_elyby(store, profile, secrets)
+    }
+
+    /// [`add_elyby`](Self::add_elyby) for a caller that already holds `session::lock`.
+    fn keep_elyby(
+        &mut self,
+        store: &dyn SecretStore,
+        profile: elyby::Profile,
+        secrets: &elyby::Secrets,
+    ) -> Result<(), String> {
+        self.keep_elyby_secrets(store, &profile.uuid, secrets)?;
+        let account = Account {
+            uuid: profile.uuid.clone(),
+            name: profile.name,
+            provider: Provider::ElyBy,
+            skin: None,
+            cape: None,
+        };
+        match self.accounts.iter_mut().find(|a| a.uuid == profile.uuid) {
+            Some(a) => *a = account,
+            None => self.accounts.push(account),
+        }
+        self.selected = Some(profile.uuid);
+        self.offline_play = false;
+        self.provider_chosen = true;
+        Ok(())
+    }
+
+    /// An Ely.by account's secrets, if the store still has them.
+    pub fn elyby_secrets(&self, store: &dyn SecretStore, uuid: &str) -> Option<elyby::Secrets> {
+        elyby_secrets_in(store, uuid)
+    }
+
+    fn keep_elyby_secrets(
+        &self,
+        store: &dyn SecretStore,
+        uuid: &str,
+        secrets: &elyby::Secrets,
+    ) -> Result<(), String> {
+        store.set(
+            &elyby_key(uuid),
+            &serde_json::to_string(secrets).map_err(|e| e.to_string())?,
+        )
+    }
+
+    /// Sign out of an Ely.by account: the secrets leave the store, the account the list.
+    pub fn remove_elyby(&mut self, store: &dyn SecretStore, uuid: &str) -> Result<(), String> {
+        let _operation = session::lock(store)?;
+        store.delete(&elyby_key(uuid))?;
+        self.accounts.retain(|a| a.uuid != uuid);
+        if self.selected.as_deref() == Some(uuid) {
+            self.selected = None;
+        }
+        Ok(())
+    }
+
     /// Plays as the signed-in account `uuid`.
     pub fn play_as(&mut self, uuid: &str) -> Result<(), String> {
         if !self.accounts.iter().any(|a| a.uuid == uuid) {
             return Err("That account isn't signed in.".into());
         }
         self.selected = Some(uuid.to_string());
+        self.offline_play = false;
+        self.provider_chosen = true;
         Ok(())
+    }
+
+    /// Plays offline: no account, the game's own made-up name.
+    pub fn play_offline(&mut self) {
+        self.selected = None;
+        self.offline_play = true;
+        self.provider_chosen = true;
     }
 
     /// A renewed profile (its name or skin changed) in place of the old one; who plays stays.
@@ -2619,7 +2792,13 @@ impl Accounts {
 
     /// [`Self::sign_out`]'s change to the list; the caller holds the accounts' lock.
     fn remove(&mut self, store: &dyn SecretStore, uuid: &str) -> Result<(), String> {
-        store.delete(uuid)?;
+        let provider = self
+            .accounts
+            .iter()
+            .find(|a| a.uuid == uuid)
+            .map(|a| a.provider)
+            .unwrap_or(Provider::Microsoft);
+        store.delete(&secret_key(provider, uuid))?;
         self.accounts.retain(|a| a.uuid != uuid);
         if self.selected.as_deref() == Some(uuid) {
             self.selected = None;
@@ -2757,6 +2936,7 @@ fn launch_inner(
 ) -> Result<Launch, NoOwner> {
     let selected = accounts.selected.clone();
     let mut order = accounts.accounts.clone();
+    order.retain(|a| a.provider == Provider::Microsoft);
     order.sort_by_key(|a| Some(&a.uuid) != selected.as_ref());
     let mut pass = Launch::default();
     let mut owned = false;
@@ -2915,12 +3095,62 @@ fn write_session_file(dir: &Path, account: &Account, secrets: &Secrets) -> Resul
     Ok(path)
 }
 
+/// Write an Ely.by session file immediately (tests of the file format and cleanup).
+pub fn write_elyby_session_file(
+    dir: &Path,
+    name: &str,
+    uuid: &str,
+    access_token: &str,
+) -> Result<PathBuf, String> {
+    let account = Account {
+        uuid: uuid.to_owned(),
+        name: name.to_owned(),
+        provider: Provider::ElyBy,
+        skin: None,
+        cape: None,
+    };
+    let (path, body) = new_elyby_session_file(dir, &account, access_token)?;
+    write_private(&path, &body).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
 /// Prepare a private session folder and return the file's path and contents without writing it.
 fn new_session_file(
     dir: &Path,
     account: &Account,
     secrets: &Secrets,
 ) -> Result<(PathBuf, String), String> {
+    prepare_session_file(
+        dir,
+        json!({
+            "name": account.name,
+            "uuid": account.uuid,
+            "access_token": secrets.minecraft_token,
+            "user_type": "msa",
+            "xuid": secrets.xuid,
+        }),
+    )
+}
+
+/// The Ely.by counterpart of [`new_session_file`]: the same format with `user_type: "elyby"`,
+/// so the game joins through the Ely.by authserver.
+fn new_elyby_session_file(
+    dir: &Path,
+    account: &Account,
+    access_token: &str,
+) -> Result<(PathBuf, String), String> {
+    prepare_session_file(
+        dir,
+        json!({
+            "name": account.name,
+            "uuid": account.uuid,
+            "access_token": access_token,
+            "user_type": "elyby",
+        }),
+    )
+}
+
+fn prepare_session_file(dir: &Path, body: Value) -> Result<(PathBuf, String), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     // The folder too is this user's only (the files already are).
     #[cfg(unix)]
@@ -2946,13 +3176,6 @@ fn new_session_file(
         "session-{}.json",
         name.iter().map(|b| format!("{b:02x}")).collect::<String>()
     ));
-    let body = json!({
-        "name": account.name,
-        "uuid": account.uuid,
-        "access_token": secrets.minecraft_token,
-        "user_type": "msa",
-        "xuid": secrets.xuid,
-    });
     Ok((path, body.to_string()))
 }
 
@@ -2986,6 +3209,20 @@ fn launch_session_file(
     secrets: &Secrets,
 ) -> Result<PathBuf, String> {
     let session = new_session_file(dir, account, secrets)?;
+    queue_session(session)
+}
+
+/// The Ely.by session file for a game this launcher prepares (see [`UNWRITTEN`]).
+fn launch_elyby_session_file(
+    dir: &Path,
+    account: &Account,
+    access_token: &str,
+) -> Result<PathBuf, String> {
+    let session = new_elyby_session_file(dir, account, access_token)?;
+    queue_session(session)
+}
+
+fn queue_session(session: (PathBuf, String)) -> Result<PathBuf, String> {
     let path = session.0.clone();
     let mut unwritten = UNWRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     unwritten.push(session);
@@ -3175,6 +3412,11 @@ impl SignIn {
     }
 }
 
+/// The game's "play under the name it has, do not sign in" switch, for a launch whose account
+/// plays offline: an environment variable, so an older game build that predates `--offline`
+/// starts unchanged instead of refusing an unknown option.
+pub const OFFLINE_ENV: &str = "HORIZON_OFFLINE";
+
 /// What the game about to start gets from the accounts.
 #[derive(Debug, Default)]
 pub struct GameSession {
@@ -3189,10 +3431,149 @@ pub struct GameSession {
     pub recheck: Option<String>,
 }
 
+impl GameSession {
+    /// No session file: the game must not pick up a kept Ely.by account of its own either.
+    fn without_sign_in(mut self) -> Self {
+        if self.file.is_none() {
+            self.env.push((OFFLINE_ENV, "1".to_owned()));
+        }
+        self
+    }
+}
+
+/// Where an Ely.by sign-in is. `TwoFactor` keeps the login and password for the next try.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ElySignInState {
+    Starting,
+    TwoFactor,
+    Done(Result<Account, String>),
+}
+
+/// An Ely.by sign-in on its own thread, from the login and password to the saved account.
+pub struct ElySignIn {
+    state: std::sync::Arc<Mutex<ElySignInState>>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ElySignIn {
+    pub fn start(login: String, password: String, two_factor: Option<String>) -> Self {
+        Self::spawn(login, password, two_factor, None)
+    }
+
+    /// Re-sign an existing Ely.by account in, without changing who plays.
+    pub fn start_for(
+        target: Account,
+        login: String,
+        password: String,
+        two_factor: Option<String>,
+    ) -> Self {
+        Self::spawn(login, password, two_factor, Some(target))
+    }
+
+    fn spawn(
+        login: String,
+        password: String,
+        two_factor: Option<String>,
+        target: Option<Account>,
+    ) -> Self {
+        use std::sync::atomic::Ordering;
+        let state = std::sync::Arc::new(Mutex::new(ElySignInState::Starting));
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (thread_state, thread_cancel) = (state.clone(), cancel.clone());
+        std::thread::spawn(move || {
+            let set = |s| *thread_state.lock().unwrap_or_else(|e| e.into_inner()) = s;
+            let (profile, secrets) =
+                match elyby::authenticate(&login, &password, two_factor.as_deref()) {
+                    Ok(found) => found,
+                    Err(elyby::Error::TwoFactorRequired) => {
+                        set(ElySignInState::TwoFactor);
+                        return;
+                    }
+                    Err(e) => {
+                        set(ElySignInState::Done(Err(e.to_string())));
+                        return;
+                    }
+                };
+            if thread_cancel.load(Ordering::Relaxed) {
+                set(ElySignInState::Done(Err("Sign-in cancelled.".into())));
+                return;
+            }
+            let store = store();
+            let saved = (|| {
+                let _operation = session::lock(store)?;
+                let mut accounts = Accounts::load();
+                if let Some(expected) = &target {
+                    if expected.provider != Provider::ElyBy {
+                        return Err("That account is not an Ely.by account.".to_string());
+                    }
+                    if expected.uuid != profile.uuid {
+                        return Err(format!(
+                            "Signed in as {} instead of {}. Use the Ely.by account for {} and try again.",
+                            profile.name, expected.name, expected.name
+                        ));
+                    }
+                    if accounts.find(&expected.uuid).is_none() {
+                        return Err("That account was signed out while sign-in was in progress. Add it again to continue.".into());
+                    }
+                }
+                let selected = accounts.selected.clone();
+                let offline = accounts.offline_play;
+                accounts.keep_elyby(store, profile.clone(), &secrets)?;
+                if target.is_some() {
+                    accounts.selected = selected;
+                    accounts.offline_play = offline;
+                }
+                accounts.save()?;
+                Ok::<_, String>(
+                    accounts
+                        .find(&profile.uuid)
+                        .cloned()
+                        .unwrap_or(Account {
+                            uuid: profile.uuid,
+                            name: profile.name,
+                            provider: Provider::ElyBy,
+                            skin: None,
+                            cape: None,
+                        }),
+                )
+            })();
+            match saved {
+                Ok(account) => set(ElySignInState::Done(Ok(account))),
+                Err(e) => set(ElySignInState::Done(Err(e))),
+            }
+        });
+        Self { state, cancel }
+    }
+
+    pub fn state(&self) -> ElySignInState {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn cancel(&self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The owner gate for the game about to start, then the selected account's session in a file
 /// for it, and the other accounts' for its splitscreen players.
 pub fn session_for_game(game_home: &Path) -> Result<GameSession, NoOwner> {
     let mut accounts = Accounts::load();
+    match accounts.player() {
+        Some(Player::ElyBy(_)) => {
+            let Some(account) = accounts.selected().cloned() else {
+                return Err(NoOwner {
+                    keyring: Some("The Ely.by sign-in is missing. Sign in again.".into()),
+                });
+            };
+            return elyby_session_for_game(game_home, &mut accounts, &account)
+                .map_err(|e| NoOwner { keyring: Some(e) });
+        }
+        // Offline: no session file, so the game plays under the name it made up; Play has no
+        // Microsoft owner gate to pass.
+        Some(Player::Offline) => return Ok(GameSession::default().without_sign_in()),
+        _ => {}
+    }
     let pass = launch_for_game(
         &Endpoints::live(),
         client_id().as_deref(),
@@ -3210,12 +3591,77 @@ pub fn session_for_game(game_home: &Path) -> Result<GameSession, NoOwner> {
     Ok(session_file(game_home, pass, env))
 }
 
+/// The game's session for the Ely.by account that plays: a renewed token when the services
+/// answer, the kept one when they don't, in the file the game reads once.
+fn elyby_session_for_game(
+    game_home: &Path,
+    accounts: &mut Accounts,
+    account: &Account,
+) -> Result<GameSession, String> {
+    let store = store();
+    let secrets = accounts
+        .elyby_secrets(store, &account.uuid)
+        .ok_or_else(|| "The Ely.by sign-in is missing. Sign in again.".to_string())?;
+    let profile = elyby::Profile {
+        uuid: account.uuid.clone(),
+        name: account.name.clone(),
+    };
+    let (profile, secrets) = match elyby::restore(&profile, &secrets) {
+        Ok(fresh) => fresh,
+        Err(elyby::Error::Unavailable) => (profile, secrets),
+        Err(e) => return Err(e.to_string()),
+    };
+    // A renewed token (and a renamed profile) is kept like the Microsoft flow's renewal: the
+    // lock is held across load and save, so an account switched meanwhile stays.
+    {
+        let _operation = session::lock(store)?;
+        let mut renewed = Accounts::load();
+        if let Some(a) = renewed.accounts.iter_mut().find(|a| a.uuid == account.uuid) {
+            a.name = profile.name.clone();
+        }
+        if let Err(e) = renewed.keep_elyby_secrets(store, &account.uuid, &secrets) {
+            log_line(format_args!(
+                "Horizon: the renewed Ely.by token is not saved: {e}"
+            ));
+        }
+        if let Err(e) = renewed.save() {
+            log_line(format_args!("Horizon: the Ely.by account is not saved: {e}"));
+        }
+    }
+    let env = split_sessions(game_home, accounts, Some(&account.uuid));
+    let file_account = Account {
+        name: profile.name,
+        ..account.clone()
+    };
+    let file = launch_elyby_session_file(
+        &game_home.join("sessions"),
+        &file_account,
+        &secrets.access_token,
+    )?;
+    Ok(GameSession {
+        file: Some(file),
+        env,
+        ..GameSession::default()
+    })
+}
+
 /// [`session_for_game`] for one launch as `who` (`play --account`, a signed-in account): who
 /// plays changes for this launch only, so several games can play as several accounts at once
 /// (#4952). What the services renewed (tokens, names, skins) is still kept; which account
 /// `account select` picked is not touched.
 pub fn session_for_game_as(game_home: &Path, who: &str) -> Result<GameSession, String> {
     let mut accounts = Accounts::load();
+    if let Some(account) = accounts.find(who).cloned() {
+        if account.provider == Provider::ElyBy {
+            let chosen = accounts.selected.clone();
+            let offline = accounts.offline_play;
+            accounts.play_as(&account.uuid)?;
+            let result = elyby_session_for_game(game_home, &mut accounts, &account);
+            accounts.selected = chosen;
+            accounts.offline_play = offline;
+            return result;
+        }
+    }
     let pass = launch_as(
         &Endpoints::live(),
         client_id().as_deref(),
@@ -3247,10 +3693,12 @@ fn launch_as(
     who: &str,
 ) -> Result<Launch, String> {
     let chosen = accounts.selected.clone();
+    let offline = accounts.offline_play;
     let pass = accounts
         .play_as(who)
         .and_then(|()| launch_for_game(ep, client_id, store, accounts).map_err(|e| e.to_string()));
     accounts.selected = chosen;
+    accounts.offline_play = offline;
     pass
 }
 
@@ -3268,7 +3716,7 @@ fn session_file(game_home: &Path, pass: Launch, env: Vec<(&'static str, String)>
             Err(e) => out.offline = Some(e),
         }
     }
-    out
+    out.without_sign_in()
 }
 
 fn split_sessions(
@@ -3345,6 +3793,45 @@ fn account_sessions_until(
     for account in others {
         let skipped =
             |reason: &str| json!({ "name": account.name, "uuid": account.uuid, "skipped": reason });
+        if account.provider == Provider::ElyBy {
+            let Some(secrets) = elyby_secrets_in(store, &account.uuid) else {
+                list.push(skipped("Sign in again in the launcher."));
+                continue;
+            };
+            let profile = elyby::Profile {
+                uuid: account.uuid.clone(),
+                name: account.name.clone(),
+            };
+            let fresh = match elyby::restore(&profile, &secrets) {
+                Ok((profile, fresh)) => Some((profile, fresh)),
+                Err(_) => None,
+            };
+            let Some((profile, fresh)) = fresh else {
+                list.push(skipped("Sign in again in the launcher."));
+                continue;
+            };
+            if let Some(a) = accounts.accounts.iter_mut().find(|a| a.uuid == account.uuid) {
+                a.name = profile.name.clone();
+            }
+            if let Ok(text) = serde_json::to_string(&fresh) {
+                if fresh.access_token != secrets.access_token
+                    || fresh.client_token != secrets.client_token
+                {
+                    let _ = store.set(&elyby_key(&account.uuid), &text);
+                }
+            }
+            let account = Account {
+                name: profile.name,
+                ..account.clone()
+            };
+            match launch_elyby_session_file(dir, &account, &fresh.access_token) {
+                Ok(file) => list.push(json!({
+                    "name": account.name, "uuid": account.uuid, "file": file
+                })),
+                Err(_) => list.push(skipped("Sign in again in the launcher.")),
+            }
+            continue;
+        }
         // Under the account lock, as every renewal is: a refresh token Microsoft rotates here is
         // not lost to another launcher renewing the same account at once. Still busy at the
         // deadline: no request, the token while it holds.

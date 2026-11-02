@@ -964,7 +964,7 @@ impl Launcher {
             self.window_width,
             compact,
             has_smp,
-            self.accounts.selected().is_none(),
+            self.accounts.player().is_none(),
         );
         let mark = div()
             .flex()
@@ -995,10 +995,11 @@ impl Launcher {
 
         let (name, how) = self.who_plays();
         let face = self.accounts.selected().map(|a| a.uuid.clone());
+        let has_player = self.accounts.player().is_some();
         let open = self.account_menu;
-        // Signed out, the chip is only the face: the Sign in with Microsoft button beside it
-        // says it once, and the page tabs keep their room.
-        let signed_in = face.is_some() && !tight;
+        // Nobody playing yet, the chip is only the face: the Sign in button beside it says it
+        // once, and the page tabs keep their room.
+        let signed_in = has_player && !tight;
         let chip =
             div()
                 .id("account")
@@ -1058,8 +1059,8 @@ impl Launcher {
             .child(keyboard(chip, &t))
             .children(self.glass_account_menu(cx));
 
-        // Signing in with Microsoft, while nobody is: the mockup's button.
-        let sign_in = self.accounts.selected().is_none().then(|| {
+        // Signing in, while nobody plays: opens the ways to play (Microsoft, Ely.by, offline).
+        let sign_in = self.accounts.player().is_none().then(|| {
             keyboard(
                 div()
                     .id("topbar-sign-in")
@@ -1073,16 +1074,14 @@ impl Launcher {
                     .bg(white(fill::BUTTON))
                     .hover(|s| s.bg(white(fill::BUTTON_HOVER)))
                     .cursor_pointer()
-                    .child(microsoft::logo(16.))
                     .when(!tight, |d| {
                         d.child(
-                            ui::text(14., FontWeight::MEDIUM, ink::FULL)
-                                .child(tr("Sign in with Microsoft")),
+                            ui::text(14., FontWeight::MEDIUM, ink::FULL).child(tr("Sign in")),
                         )
                     })
-                    .when(tight, |d| d.tooltip(ui::tip(tr("Sign in with Microsoft"))))
+                    .when(tight, |d| d.tooltip(ui::tip(tr("Sign in"))))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.start_sign_in();
+                        this.open_provider();
                         cx.notify();
                     })),
                 &t,
@@ -1217,7 +1216,7 @@ impl Launcher {
         }
         let t = self.theme;
         let soft = self.look.accent_soft;
-        let now = self.accounts.selected().map(|a| a.uuid.clone());
+        let now = self.accounts.player();
         let mut menu = ui::drop_in("account-menu", ui::popover(250.))
             .id("account-menu")
             .occlude()
@@ -1227,8 +1226,15 @@ impl Launcher {
                 cx.notify();
             }));
         for (i, row) in self.players().into_iter().enumerate() {
-            let chosen = Some(&row.uuid) == now.as_ref();
+            let chosen = match &now {
+                Some(account::Player::Microsoft(uuid)) | Some(account::Player::ElyBy(uuid)) => {
+                    row.uuid == *uuid
+                }
+                Some(account::Player::Offline) => row.offline,
+                None => false,
+            };
             let who = row.uuid;
+            let offline = row.offline;
             let id = SharedString::from(format!("account-pick-{i}"));
             menu = menu.child(keyboard(
                 track_hover(
@@ -1248,7 +1254,7 @@ impl Launcher {
                                 .relative()
                                 .size(px(30.))
                                 .child(self.profile_heads.draw(
-                                    Some(who.as_str()),
+                                    (!offline).then_some(who.as_str()),
                                     30.,
                                     8.,
                                     self.scale,
@@ -1278,7 +1284,11 @@ impl Launcher {
                             d.child(ui::icon("tick-02", 16., ui::color(soft)).relative())
                         })
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.play_as(&who);
+                            if offline {
+                                this.play_offline();
+                            } else {
+                                this.play_as(&who);
+                            }
                             cx.notify();
                         })),
                     id,
@@ -1287,6 +1297,15 @@ impl Launcher {
             ));
         }
         menu = menu.child(div().mt(px(4.)).child(
+            ui::menu_row("account-add", "user", tr("Add account"), false, &t).on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.account_menu = false;
+                    this.open_provider();
+                    cx.notify();
+                }),
+            ),
+        ));
+        menu = menu.child(div().mt(px(2.)).child(
             ui::menu_row("account-manage", "user", tr("Manage accounts"), false, &t).on_click(
                 cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.account_menu = false;

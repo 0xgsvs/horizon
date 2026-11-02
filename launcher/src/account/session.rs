@@ -12,6 +12,7 @@ pub enum Phase {
     Queued,
     Keychain,
     Microsoft,
+    ElyBy,
     Xbox,
     Minecraft,
     Ownership,
@@ -29,6 +30,7 @@ impl Phase {
             }
             Self::Keychain => "Reading keychain…",
             Self::Microsoft => "Renewing Microsoft sign-in…",
+            Self::ElyBy => "Signing in to Ely.by…",
             Self::Xbox => "Signing in to Xbox Live…",
             Self::Minecraft => "Getting Minecraft session…",
             Self::Ownership => "Checking Minecraft ownership…",
@@ -121,6 +123,26 @@ impl Status {
         };
         status
     }
+
+    /// Status of an Ely.by sign-in kept in the store: its token has no expiry we know, so a
+    /// stored token is ready unless the authserver already refused its renewal.
+    fn from_elyby(secrets: Option<&elyby::Secrets>) -> Self {
+        let state = match secrets {
+            None => State::SignInRequired,
+            Some(s) if s.sign_in_required => State::SignInRequired,
+            Some(_) => State::Ready,
+        };
+        let mut status = Self {
+            state,
+            expires_at: None,
+            message: String::new(),
+        };
+        status.message = match state {
+            State::SignInRequired => "Sign in again with your Ely.by account.".into(),
+            _ => status.label().into(),
+        };
+        status
+    }
 }
 
 /// The process lock of the stores that share one keychain ([`SecretStore::operations`]).
@@ -206,22 +228,54 @@ pub(super) fn lock_within(
     })
 }
 
+fn store_error() -> String {
+    if cfg!(target_os = "macos") {
+        crate::i18n::tr("Could not read the secrets file. Check the launcher folder.").into()
+    } else {
+        "Could not read the keychain. Unlock it and retry.".to_string()
+    }
+}
+
 fn parse_secret(result: Result<Option<String>, String>) -> Result<Option<Secrets>, String> {
     result
-        .map_err(|_| {
-            if cfg!(target_os = "macos") {
-                crate::i18n::tr("Could not read the secrets file. Check the launcher folder.")
-                    .into()
-            } else {
-                "Could not read the keychain. Unlock it and retry.".to_string()
-            }
-        })?
+        .map_err(|_| store_error())?
+        .map(|text| serde_json::from_str(&text).map_err(|_| DAMAGED_SIGN_IN.into()))
+        .transpose()
+}
+
+fn parse_elyby_secret(
+    result: Result<Option<String>, String>,
+) -> Result<Option<elyby::Secrets>, String> {
+    result
+        .map_err(|_| store_error())?
         .map(|text| serde_json::from_str(&text).map_err(|_| DAMAGED_SIGN_IN.into()))
         .transpose()
 }
 
 fn read(store: &dyn SecretStore, uuid: &str) -> Result<Option<Secrets>, String> {
     parse_secret(store.get(uuid))
+}
+
+enum AnySecrets {
+    Microsoft(Secrets),
+    ElyBy(elyby::Secrets),
+}
+
+fn read_any(store: &dyn SecretStore, uuid: &str) -> Result<Option<AnySecrets>, String> {
+    if let Some(text) = store.get(uuid).map_err(|_| store_error())? {
+        return Ok(Some(AnySecrets::Microsoft(
+            serde_json::from_str(&text).map_err(|_| DAMAGED_SIGN_IN.to_string())?,
+        )));
+    }
+    if let Some(text) = store
+        .get(&elyby_key(uuid))
+        .map_err(|_| store_error())?
+    {
+        return Ok(Some(AnySecrets::ElyBy(
+            serde_json::from_str(&text).map_err(|_| DAMAGED_SIGN_IN.to_string())?,
+        )));
+    }
+    Ok(None)
 }
 
 /// Inspect local expiry and remembered failures without contacting authentication services.
@@ -252,7 +306,11 @@ fn status_within(
         progress(Phase::Queued);
         let _operation = lock_within(store, within)?;
         progress(Phase::Keychain);
-        Ok::<_, String>(Status::from_secrets(read(store, uuid)?.as_ref()))
+        Ok::<_, String>(match read_any(store, uuid)? {
+            Some(AnySecrets::Microsoft(s)) => Status::from_secrets(Some(&s)),
+            Some(AnySecrets::ElyBy(s)) => Status::from_elyby(Some(&s)),
+            None => Status::from_secrets(None),
+        })
     })();
     result.unwrap_or_else(|e| Status::failed(&e))
 }
@@ -290,15 +348,28 @@ fn statuses_within(
         for uuid in uuids {
             progress(uuid, Phase::Keychain);
         }
-        let keys: Vec<&str> = uuids.iter().map(String::as_str).collect();
-        let found = store.get_many(&keys);
+        let keys: Vec<String> = uuids
+            .iter()
+            .flat_map(|u| [u.clone(), elyby_key(u)])
+            .collect();
+        let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let found = store.get_many(&refs);
         Ok::<_, String>(
             uuids
                 .iter()
-                .zip(found)
-                .map(|(_, found)| match parse_secret(found) {
-                    Ok(secrets) => Status::from_secrets(secrets.as_ref()),
-                    Err(e) => Status::failed(&e),
+                .enumerate()
+                .map(|(i, _)| {
+                    match parse_secret(found.get(i * 2).cloned().unwrap_or(Ok(None))) {
+                        Ok(Some(secrets)) => Status::from_secrets(Some(&secrets)),
+                        Ok(None) => match parse_elyby_secret(
+                            found.get(i * 2 + 1).cloned().unwrap_or(Ok(None)),
+                        ) {
+                            Ok(Some(secrets)) => Status::from_elyby(Some(&secrets)),
+                            Ok(None) => Status::from_secrets(None),
+                            Err(e) => Status::failed(&e),
+                        },
+                        Err(e) => Status::failed(&e),
+                    }
                 })
                 .collect(),
         )
@@ -432,6 +503,9 @@ pub(super) fn refresh_account_tracked(
     renew: bool,
     progress: &dyn Fn(Phase),
 ) -> Refreshed {
+    if account.provider == Provider::ElyBy {
+        return refresh_elyby_account(store, account, accounts, progress);
+    }
     let mut profile_changed = false;
     let result = (|| {
         progress(Phase::Queued);
@@ -490,6 +564,81 @@ pub(super) fn refresh_account_tracked(
     }
 }
 
+fn refresh_elyby_account(
+    store: &dyn SecretStore,
+    account: &Account,
+    accounts: &Path,
+    progress: &dyn Fn(Phase),
+) -> Refreshed {
+    let mut profile_changed = false;
+    let result = (|| {
+        progress(Phase::Queued);
+        let _operation = lock(store)?;
+        progress(Phase::Keychain);
+        let key = elyby_key(&account.uuid);
+        let Some(mut secrets) = parse_elyby_secret(store.get(&key))? else {
+            return Ok::<_, String>((Status::from_elyby(None), false));
+        };
+        let before = serde_json::to_string(&secrets).ok();
+        let profile = elyby::Profile {
+            uuid: account.uuid.clone(),
+            name: account.name.clone(),
+        };
+        let (mut status, secrets) = match elyby::restore(&profile, &secrets) {
+            Ok((fresh_profile, mut fresh)) => {
+                fresh.sign_in_required = false;
+                if fresh_profile.name != account.name {
+                    let mut saved = Accounts::load_from(accounts);
+                    if let Some(a) = saved.accounts.iter_mut().find(|a| a.uuid == account.uuid) {
+                        a.name = fresh_profile.name;
+                        profile_changed = saved.save_to(accounts).is_ok();
+                    }
+                }
+                (Status::from_elyby(Some(&fresh)), fresh)
+            }
+            Err(elyby::Error::SessionExpired)
+            | Err(elyby::Error::InvalidCredentials)
+            | Err(elyby::Error::TwoFactorRequired) => {
+                secrets.sign_in_required = true;
+                let mut status = Status::from_elyby(Some(&secrets));
+                status.state = State::SignInRequired;
+                status.message = "Sign in again with your Ely.by account.".into();
+                (status, secrets)
+            }
+            Err(elyby::Error::Unavailable) => {
+                let mut status = Status::from_elyby(Some(&secrets));
+                status.state = State::Retry;
+                status.message = "Ely.by is not reachable right now".into();
+                (status, secrets)
+            }
+            Err(elyby::Error::Other(message)) => {
+                let mut status = Status::from_elyby(Some(&secrets));
+                status.state = State::Retry;
+                status.message = message;
+                (status, secrets)
+            }
+        };
+        let after = serde_json::to_string(&secrets).ok();
+        if before != after {
+            progress(Phase::Saving);
+            if let Some(text) = after {
+                if store.set(&key, &text).is_err() {
+                    status.state = State::Retry;
+                    status.message =
+                        "The renewed sign-in could not be saved in the keychain. Unlock it and retry."
+                            .into();
+                }
+            }
+        }
+        Ok((status, profile_changed))
+    })();
+    let (status, changed) = result.unwrap_or_else(|e| (Status::failed(&e), false));
+    Refreshed {
+        status,
+        profile_changed: profile_changed || changed,
+    }
+}
+
 /// Mojang's session server: what an online-mode server asks to check that a player is who they
 /// say (`hasJoined`), after the client said so (`join`).
 pub const SESSION_SERVER: &str = "https://sessionserver.mojang.com";
@@ -503,6 +652,9 @@ pub fn join_server(who: &str, server_id: &str) -> Result<(), String> {
         .find(who)
         .cloned()
         .ok_or("Sign in with a Minecraft account first.")?;
+    if account.provider != Provider::Microsoft {
+        return Err("Only a Microsoft account can prove ownership to Mojang's session server.".into());
+    }
     join_server_with(
         &Endpoints::live(),
         SESSION_SERVER,

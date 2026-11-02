@@ -1,6 +1,13 @@
 //! Who plays: the top bar's quick switch (a menu under the account chip) between the signed-in
-//! Microsoft accounts.
+//! Microsoft and Ely.by accounts, and offline play.
 use super::*;
+use horizon_launcher::account::Player;
+
+/// The name the offline player has in the game: the one it made up and kept; `Offline` until
+/// the game has run once.
+fn offline_name() -> String {
+    account::offline_game_name(&backend::game_home()).unwrap_or_else(|| tr("Offline").to_string())
+}
 
 /// One row in the top-bar account chip menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -9,6 +16,7 @@ pub(super) struct AccountMenuRow {
     pub(super) name: String,
     pub(super) subtitle: &'static str,
     pub(super) needs_sign_in: bool,
+    pub(super) offline: bool,
 }
 
 /// Builds the account chip menu rows, flagging cached accounts whose session requires sign-in.
@@ -28,9 +36,13 @@ pub(super) fn account_menu_rows(
                 subtitle: if needs_sign_in {
                     tr("Sign in again")
                 } else {
-                    tr("Microsoft")
+                    match a.provider {
+                        account::Provider::Microsoft => tr("Microsoft"),
+                        account::Provider::ElyBy => tr("Ely.by"),
+                    }
                 },
                 needs_sign_in,
+                offline: false,
             }
         })
         .collect()
@@ -47,9 +59,21 @@ fn account_menu_subtitle_color(needs_sign_in: bool, t: &Theme) -> Hsla {
 impl Launcher {
     /// The chip's two lines: the name that plays, and how.
     pub(super) fn who_plays(&self) -> (String, &'static str) {
-        match self.accounts.selected() {
-            Some(a) => (a.name.clone(), tr("Microsoft account")),
-            None => (String::new(), tr("Sign in with Microsoft")),
+        match self.accounts.player() {
+            Some(Player::Microsoft(_)) => (
+                self.accounts
+                    .selected()
+                    .map_or_else(String::new, |a| a.name.clone()),
+                tr("Microsoft account"),
+            ),
+            Some(Player::ElyBy(_)) => (
+                self.accounts
+                    .selected()
+                    .map_or_else(String::new, |a| a.name.clone()),
+                tr("Ely.by account"),
+            ),
+            Some(Player::Offline) => (offline_name(), tr("Offline")),
+            None => (String::new(), tr("Sign in")),
         }
     }
 
@@ -63,9 +87,29 @@ impl Launcher {
         self.account_menu = false;
     }
 
-    /// Everyone the player can play as (each account's UUID, name, subtitle, and sign-in flag).
+    /// Plays offline: no account, the game's own made-up name.
+    pub(super) fn play_offline(&mut self) {
+        let mut accounts = Accounts::load();
+        accounts.play_offline();
+        match accounts.save() {
+            Ok(()) => self.accounts = accounts,
+            Err(e) => self.sign_in_state = Some(SignInState::Done(Err(e))),
+        }
+        self.account_menu = false;
+    }
+
+    /// Everyone the player can play as (each account's UUID, name, subtitle, and sign-in flag),
+    /// then offline play.
     pub(super) fn players(&self) -> Vec<AccountMenuRow> {
-        account_menu_rows(&self.accounts.accounts, &self.auth_status)
+        let mut rows = account_menu_rows(&self.accounts.accounts, &self.auth_status);
+        rows.push(AccountMenuRow {
+            uuid: String::new(),
+            name: offline_name(),
+            subtitle: tr("Offline"),
+            needs_sign_in: false,
+            offline: true,
+        });
+        rows
     }
 
     /// The menu under the account chip, while open.
@@ -74,7 +118,7 @@ impl Launcher {
             return None;
         }
         let t = self.theme;
-        let now = self.accounts.selected().map(|a| a.uuid.clone());
+        let now = self.accounts.player();
         let mut menu = div()
             .id("account-menu")
             .absolute()
@@ -92,7 +136,11 @@ impl Launcher {
                 cx.notify();
             }));
         for (i, row) in self.players().into_iter().enumerate() {
-            let chosen = Some(&row.uuid) == now.as_ref();
+            let chosen = match &now {
+                Some(Player::Microsoft(uuid)) | Some(Player::ElyBy(uuid)) => row.uuid == *uuid,
+                Some(Player::Offline) => row.offline,
+                None => false,
+            };
             let who = row.uuid;
             let subtitle_color = account_menu_subtitle_color(row.needs_sign_in, &t);
             menu = menu.child(
@@ -107,10 +155,13 @@ impl Launcher {
                     .rounded(px(theme::RADIUS))
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.plate_soft))
-                    .child(
-                        self.profile_heads
-                            .draw(Some(who.as_str()), 24., 0., self.scale, &t),
-                    )
+                    .child(self.profile_heads.draw(
+                        (!row.offline).then_some(who.as_str()),
+                        24.,
+                        0.,
+                        self.scale,
+                        &t,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -132,12 +183,34 @@ impl Launcher {
                     )
                     .when(chosen, |d| d.child(div().size(px(6.)).bg(t.accent)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.play_as(&who);
+                        if row.offline {
+                            this.play_offline();
+                        } else {
+                            this.play_as(&who);
+                        }
                         cx.notify();
                     })),
             );
         }
         menu = menu.child(div().my(px(6.)).h(px(1.)).bg(t.rule)).child(
+            div()
+                .id("account-add")
+                .flex()
+                .items_center()
+                .h(px(32.))
+                .px(px(10.))
+                .rounded(px(theme::RADIUS))
+                .text_size(px(theme::LABEL.px))
+                .text_color(t.muted)
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.plate_soft).text_color(t.ink))
+                .child(tr("Add account"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.account_menu = false;
+                    this.open_provider();
+                    cx.notify();
+                })),
+        ).child(
             div()
                 .id("account-manage")
                 .flex()
@@ -168,6 +241,7 @@ mod tests {
         account::Account {
             uuid: uuid.into(),
             name: name.into(),
+            provider: account::Provider::Microsoft,
             skin: None,
             cape: None,
         }

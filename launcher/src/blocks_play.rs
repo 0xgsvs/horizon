@@ -287,7 +287,13 @@ impl Launcher {
         // account that owns the game (Play needs one), or offline. The glass look's top bar has
         // Sign in with Microsoft and says Offline itself.
         if !t.glass {
-            if self.owner == Some(false) {
+            // A signed-in Ely.by player or offline player needs no Microsoft owner row.
+            if self.owner == Some(false)
+                && !matches!(
+                    self.accounts.player(),
+                    Some(account::Player::ElyBy(_) | account::Player::Offline)
+                )
+            {
                 rows = rows.child(index_row(
                     5,
                     tr("Microsoft account"),
@@ -306,7 +312,7 @@ impl Launcher {
                     ),
                     &t,
                 ));
-            } else if self.accounts.selected().is_none() && account::client_id().is_some() {
+            } else if self.accounts.player().is_none() && account::client_id().is_some() {
                 rows = rows.child(index_row(
                     5,
                     tr("Playing offline"),

@@ -877,11 +877,18 @@ impl Launcher {
         );
     }
 
-    /// Settings' Microsoft accounts: who is signed in and plays, the sign-in with its code. The
-    /// rows are numbered from 01; returns them and how many there are.
+    /// Settings' accounts: who is signed in and plays, the sign-ins (Microsoft, Ely.by, offline)
+    /// with their progress. The rows are numbered from 01; returns them and how many there are.
     pub(crate) fn account_rows(&mut self, cx: &mut Context<Self>) -> (Div, usize) {
         let t = self.theme;
         let (mut rows, mut n) = self.microsoft_rows(cx);
+        let (elyby_rows, elyby_n) = self.elyby_rows(cx);
+        rows = rows.child(elyby_rows);
+        n += elyby_n;
+        #[cfg(target_os = "linux")]
+        if let Some(player) = self.accounts.selected() {
+            rows = rows.child(self.sign_in_storage(player, cx));
+        }
         n += 1;
         let (title, detail, action) = self.sign_in_parts(cx);
         rows = rows.child(index_row(
@@ -891,24 +898,82 @@ impl Launcher {
             action,
             &t,
         ));
+        n += 1;
+        rows = rows.child(index_row(
+            n,
+            tr("Ely.by account"),
+            Some(
+                div()
+                    .child(tr(
+                        "Sign in with your Ely.by login. Servers that accept Ely.by let you join with your name and skin.",
+                    ))
+                    .into_any_element(),
+            ),
+            Some(
+                button("elyby-add", "Add account", Kind::Secondary, &t)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.begin_ely_sign_in(None);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ),
+            &t,
+        ));
+        n += 1;
+        rows = rows.child(index_row(
+            n,
+            tr("Play offline"),
+            Some(
+                div()
+                    .child(tr(
+                        "Offline plays single player and LAN worlds under the game's own name (online servers need an account).",
+                    ))
+                    .into_any_element(),
+            ),
+            Some(
+                button("play-offline-row", "Play offline", Kind::Ghost, &t)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.choose_offline();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ),
+            &t,
+        ));
         (rows, n)
     }
 
     /// The Microsoft accounts signed in here: each one's head, name and state, Play as,
     /// Refresh and Sign out.
     pub(crate) fn microsoft_rows(&mut self, cx: &mut Context<Self>) -> (Div, usize) {
+        self.provider_rows(account::Provider::Microsoft, cx)
+    }
+
+    /// The Ely.by accounts signed in here, with the same actions as Microsoft's.
+    pub(crate) fn elyby_rows(&mut self, cx: &mut Context<Self>) -> (Div, usize) {
+        self.provider_rows(account::Provider::ElyBy, cx)
+    }
+
+    fn provider_rows(
+        &mut self,
+        provider: account::Provider,
+        cx: &mut Context<Self>,
+    ) -> (Div, usize) {
         let t = self.theme;
         let mut rows = div().flex().flex_col();
         let mut n = 0;
         let selected = self.accounts.selected.clone();
-        for (i, a) in self.accounts.accounts.clone().into_iter().enumerate() {
+        for (i, a) in self
+            .accounts
+            .accounts
+            .clone()
+            .into_iter()
+            .filter(|a| a.provider == provider)
+            .enumerate()
+        {
             let plays = selected.as_ref() == Some(&a.uuid);
             let uuid = a.uuid.clone();
             let mut actions = div().flex().gap(px(4.));
-            // No "Play offline" button: clearing the selection means the first
-            // account (see `launch_for_game`), so it played online as that
-            // account — and the launcher does not offer offline play on its own
-            // (docs/microsoft-account.md). The playing row needs no action here.
             if !plays {
                 let uuid = uuid.clone();
                 actions = actions.child(
@@ -920,16 +985,26 @@ impl Launcher {
                     ),
                 );
             }
-            let sign_in_progress = self
-                .sign_in_target
-                .as_ref()
-                .filter(|a| a.uuid == uuid)
-                .and_then(|_| match self.sign_in_state.as_ref() {
-                    Some(SignInState::Starting) => Some("Asking Microsoft…"),
-                    Some(SignInState::Code(_)) => Some("Waiting for browser sign-in…"),
-                    Some(SignInState::Working(phase)) => Some(phase.label()),
-                    _ => None,
-                });
+            let sign_in_progress = match provider {
+                account::Provider::Microsoft => self
+                    .sign_in_target
+                    .as_ref()
+                    .filter(|a| a.uuid == uuid)
+                    .and_then(|_| match self.sign_in_state.as_ref() {
+                        Some(SignInState::Starting) => Some("Asking Microsoft…"),
+                        Some(SignInState::Code(_)) => Some("Waiting for browser sign-in…"),
+                        Some(SignInState::Working(phase)) => Some(phase.label()),
+                        _ => None,
+                    }),
+                account::Provider::ElyBy => self
+                    .ely_sign_in_target
+                    .as_ref()
+                    .filter(|a| a.uuid == uuid)
+                    .and_then(|_| match self.ely_state.as_ref() {
+                        Some(ElySignInState::Starting) => Some("Signing in to Ely.by…"),
+                        _ => None,
+                    }),
+            };
             let progress = sign_in_progress
                 .or_else(|| self.auth_progress.get(&uuid).map(|phase| phase.label()));
             let busy = self.auth_busy.contains_key(&uuid) || sign_in_progress.is_some();
@@ -984,6 +1059,22 @@ impl Launcher {
                 }))
             });
             n += 1;
+            let kind = match provider {
+                account::Provider::Microsoft => {
+                    if plays {
+                        "Microsoft account · plays"
+                    } else {
+                        "Microsoft account"
+                    }
+                }
+                account::Provider::ElyBy => {
+                    if plays {
+                        "Ely.by account · plays"
+                    } else {
+                        "Ely.by account"
+                    }
+                }
+            };
             rows = rows.child(account_row(
                 Some(
                     self.profile_heads
@@ -992,11 +1083,7 @@ impl Launcher {
                 a.name.clone(),
                 Some(
                     div()
-                        .child(tr(if plays {
-                            "Microsoft account · plays"
-                        } else {
-                            "Microsoft account"
-                        }))
+                        .child(tr(kind))
                         .child(account_status_line(status, progress, &t))
                         .when(!busy, |row| {
                             row.when_some(status.filter(|s| s.message != s.label()), |row, s| {
@@ -1009,10 +1096,6 @@ impl Launcher {
                 &t,
             ));
         }
-        #[cfg(target_os = "linux")]
-        if let Some(player) = self.accounts.selected() {
-            rows = rows.child(self.sign_in_storage(player, cx));
-        }
         (rows, n)
     }
 
@@ -1021,6 +1104,7 @@ impl Launcher {
     fn sign_in_storage(&self, player: &account::Account, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let pending = matches!(self.storage_note, Some((_, None)));
+        let provider = player.provider;
         let action = |id: &'static str, label: &'static str, keep: bool, cx: &mut Context<Self>| {
             let item = button(id, label, Kind::Secondary, &t);
             let uuid = player.uuid.clone();
@@ -1038,7 +1122,8 @@ impl Launcher {
                 let (tx, uuid) = (this.tx.clone(), uuid.clone());
                 std::thread::spawn(move || {
                     let store = account::store();
-                    let message = match store.keep_for_game_mode(&uuid, keep) {
+                    let key = account::secret_key(provider, &uuid);
+                    let message = match store.keep_for_game_mode(&key, keep) {
                         Err(error) => error,
                         Ok(()) if keep => tr("Saved for Game Mode.").into(),
                         Ok(()) => tr("Using the default keyring policy.").into(),
@@ -1135,9 +1220,16 @@ impl Launcher {
             Some(SignInState::Done(Err(e))) => div()
                 .text_color(t.danger)
                 .child(self.sign_in_error(e)),
-            None if self.accounts.accounts.is_empty() => div().child(tr(
-                "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers. It also plays online servers with your name and skin.",
-            )),
+            None if !self
+                .accounts
+                .accounts
+                .iter()
+                .any(|a| a.provider == account::Provider::Microsoft) =>
+            {
+                div().child(tr(
+                    "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers. It also plays online servers with your name and skin.",
+                ))
+            }
             None => div().child(tr("Add another account.")),
         };
         let detail = if let Some(target) = &self.sign_in_target {
@@ -1154,12 +1246,20 @@ impl Launcher {
             detail
         };
         let detail = match self.keychain.clone() {
-            Some(said) if !self.accounts.accounts.is_empty() => div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(detail)
-                .child(div().child(said)),
+            Some(said)
+                if self
+                    .accounts
+                    .accounts
+                    .iter()
+                    .any(|a| a.provider == account::Provider::Microsoft) =>
+            {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(detail)
+                    .child(div().child(said))
+            }
             _ => detail,
         };
         let action = if !configured {
@@ -1235,7 +1335,14 @@ impl Launcher {
         };
         let title = match &self.sign_in_target {
             Some(target) => trf("Sign in again as {name}", &[("name", &target.name)]),
-            None if self.accounts.accounts.is_empty() => tr("Microsoft account").to_owned(),
+            None if !self
+                .accounts
+                .accounts
+                .iter()
+                .any(|a| a.provider == account::Provider::Microsoft) =>
+            {
+                tr("Microsoft account").to_owned()
+            }
             None => tr("Another account").to_owned(),
         };
         (title, detail, action)

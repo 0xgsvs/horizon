@@ -19,8 +19,10 @@ impl Launcher {
         self.auth_progress.remove(&uuid);
         // A recheck Play asked for behind this job runs now that it has ended.
         self.retry_pending_recheck();
-        if self.accounts.find(&uuid).is_some() {
-            if status.state == account::session::State::Ready {
+        if let Some(account) = self.accounts.find(&uuid) {
+            if status.state == account::session::State::Ready
+                && account.provider == account::Provider::Microsoft
+            {
                 self.owner = Some(true);
             }
             self.auth_status.insert(uuid, status);
@@ -954,6 +956,32 @@ impl Launcher {
                         self.settings.owner_notice_seen = true;
                         self.save_settings();
                     }
+                }
+                changed = true;
+            }
+        }
+        let ely_state = self.ely_sign_in.as_ref().map(ElySignIn::state);
+        if let Some(state) = ely_state {
+            if self.ely_state.as_ref() != Some(&state) {
+                self.ely_state = Some(state.clone());
+                if let ElySignInState::Done(Ok(ref account)) = state {
+                    self.auth_busy.remove(&account.uuid);
+                    self.accounts = Accounts::load();
+                    self.ely_screen_open = false;
+                    self.ely_sign_in_target = None;
+                    self.owner_screen_open = false;
+                    self.client_error = None;
+                    self.ely_password.set(String::new());
+                    self.ely_code.set(String::new());
+                    self.load_profile_heads();
+                    self.load_auth_statuses(false);
+                    if !self.settings.owner_notice_seen {
+                        self.settings.owner_notice_seen = true;
+                        self.save_settings();
+                    }
+                }
+                if matches!(state, ElySignInState::Done(_) | ElySignInState::TwoFactor) {
+                    self.ely_sign_in = None;
                 }
                 changed = true;
             }

@@ -270,6 +270,7 @@ fn the_whole_chain() {
         Account {
             uuid: UUID.into(),
             name: "Notch".into(),
+            provider: Provider::Microsoft,
             skin: Some((
                 "http://textures.minecraft.net/texture/abc".into(),
                 "slim".into()
@@ -351,6 +352,7 @@ fn plain_account(uuid: &str, name: &str) -> Account {
     Account {
         uuid: uuid.into(),
         name: name.into(),
+        provider: Provider::Microsoft,
         skin: None,
         cape: None,
     }
@@ -1687,6 +1689,7 @@ fn statuses_and_has_owner_read_many_accounts_from_the_file() {
         accounts.accounts.push(Account {
             uuid: (*uuid).into(),
             name: (*uuid).to_uppercase(),
+            provider: Provider::Microsoft,
             skin: None,
             cape: None,
         });
@@ -4395,4 +4398,124 @@ mod mac_file {
         assert_eq!(session.1.minecraft_token, "new");
         remove_secrets_dir(&path);
     }
+}
+
+#[test]
+fn elyby_accounts_are_kept_and_write_a_session_file() {
+    let store = MemoryStore::default();
+    let mut accounts = Accounts::default();
+    let profile = elyby::Profile {
+        uuid: "069a79f444e94726a5befca90e38aaf5".into(),
+        name: "Notch".into(),
+    };
+    let tokens = elyby::Secrets {
+        access_token: "ely-token".into(),
+        client_token: "client".into(),
+        sign_in_required: false,
+    };
+    accounts
+        .add_elyby(&store, profile.clone(), &tokens)
+        .unwrap();
+    assert_eq!(accounts.player(), Some(Player::ElyBy(profile.uuid.clone())));
+    assert_eq!(
+        accounts.selected().map(|a| a.provider),
+        Some(Provider::ElyBy)
+    );
+    assert!(accounts.provider_chosen);
+    assert_eq!(
+        accounts
+            .elyby_secrets(&store, &profile.uuid)
+            .unwrap()
+            .access_token,
+        "ely-token"
+    );
+    let dir = std::env::temp_dir().join(format!("horizon-elyby-session-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = write_elyby_session_file(&dir, &profile.name, &profile.uuid, "ely-token").unwrap();
+    let body: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(body["user_type"], "elyby");
+    assert_eq!(body["access_token"], "ely-token");
+    assert_eq!(body["uuid"], profile.uuid);
+    let _ = std::fs::remove_dir_all(&dir);
+    accounts.remove_elyby(&store, &profile.uuid).unwrap();
+    assert_eq!(accounts.player(), None);
+    assert!(accounts.accounts.is_empty());
+}
+
+#[test]
+fn offline_is_a_choice_kept_beside_the_accounts() {
+    let dir = std::env::temp_dir().join(format!("horizon-offline-choice-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("accounts.json");
+    let mut accounts = Accounts {
+        accounts: vec![notch()],
+        ..Default::default()
+    };
+    accounts.play_offline();
+    assert_eq!(accounts.player(), Some(Player::Offline));
+    assert!(accounts.offline_play && accounts.provider_chosen);
+    accounts.save_to(&file).unwrap();
+    let mut kept = Accounts::load_from(&file);
+    assert_eq!(kept.player(), Some(Player::Offline));
+    kept.play_as(UUID).unwrap();
+    assert_eq!(kept.player(), Some(Player::Microsoft(UUID.into())));
+    assert!(!kept.offline_play);
+    kept.save_to(&file).unwrap();
+    assert!(!std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("offline_play"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_games_made_up_name_comes_from_its_file() {
+    let dir = std::env::temp_dir().join(format!("horizon-offline-name-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("horizon-player.txt"), "name:Player00042\n").unwrap();
+    assert_eq!(offline_game_name(&dir), Some("Player00042".to_string()));
+    std::fs::write(dir.join("horizon-player.txt"), "Player\n").unwrap();
+    assert_eq!(offline_game_name(&dir), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_elyby_account_reads_as_a_status_without_msa() {
+    let store = MemoryStore::default();
+    let id = "069a79f444e94726a5befca90e38aaf5";
+    assert_eq!(
+        session::status(&store, id).state,
+        session::State::SignInRequired
+    );
+    store
+        .set(
+            &elyby_key(id),
+            &serde_json::to_string(&elyby::Secrets {
+                access_token: "tok".into(),
+                client_token: "cli".into(),
+                sign_in_required: false,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    let status = session::status(&store, id);
+    assert_eq!(status.state, session::State::Ready);
+    assert_eq!(
+        session::statuses(&store, &[id.to_owned()])[0].state,
+        session::State::Ready
+    );
+    store
+        .set(
+            &elyby_key(id),
+            &serde_json::to_string(&elyby::Secrets {
+                access_token: "tok".into(),
+                client_token: "cli".into(),
+                sign_in_required: true,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        session::status(&store, id).state,
+        session::State::SignInRequired
+    );
 }

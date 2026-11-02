@@ -2647,6 +2647,21 @@ fn download_for_owner(
     cancel: &AtomicBool,
     log: &dyn Fn(String),
 ) -> OwnerDownload {
+    // The fork's switch skips the Microsoft check entirely, as an offline launcher does.
+    if cfg!(feature = "download-without-owner") {
+        return match download_for(
+            pins,
+            dir,
+            Err(account::NoOwner::default()),
+            false,
+            fetch,
+            cancel,
+            log,
+        ) {
+            Ok(()) => OwnerDownload::Ok,
+            Err(e) => OwnerDownload::Failed(e),
+        };
+    }
     let mut accounts = account::Accounts::load();
     // Any account that owns the game may download it, not only the one that plays; a kept
     // trusted answer lets Play start but does not authorize a download, so ask afresh.
@@ -2792,6 +2807,11 @@ fn download_for(
     log: &dyn Fn(String),
 ) -> Result<(), String> {
     let v = &pins.version;
+    let os = match sources::Os::current() {
+        sources::Os::Linux => "linux",
+        sources::Os::MacOs => "osx",
+        sources::Os::Windows => "windows",
+    };
     match pass {
         Ok(account::Launch {
             owner: Some((owner, _)),
@@ -2801,14 +2821,16 @@ fn download_for(
             log(format!(
                 "{name} owns Minecraft: downloading {v} from Mojang"
             ));
-            let os = match sources::Os::current() {
-                sources::Os::Linux => "linux",
-                sources::Os::MacOs => "osx",
-                sources::Os::Windows => "windows",
-            };
-             mojang::download_http(pins, dir, os, mojang::JOBS, fetch, cancel, log).map_err(|e| {
-                 format!("\n  • Horizon tried to download {v} from Mojang for {name}, but: {e}")
-             })
+            mojang::download_http(pins, dir, os, mojang::JOBS, fetch, cancel, log).map_err(|e| {
+                format!("\n  • Horizon tried to download {v} from Mojang for {name}, but: {e}")
+            })
+        }
+        // The fork build may fetch the files without an ownership check.
+        Ok(_) | Err(_) if cfg!(feature = "download-without-owner") => {
+            log(format!("Downloading {v} from Mojang"));
+            mojang::download_http(pins, dir, os, mojang::JOBS, fetch, cancel, log).map_err(|e| {
+                format!("\n  • Horizon tried to download {v} from Mojang, but: {e}")
+            })
         }
         // An owner by its last answer, who can't be asked now.
         Ok(pass) => Err(format!(
@@ -4760,9 +4782,12 @@ fn launcher_asset_running_from(appimage: bool) -> Option<&'static str> {
     }
 }
 
-/// Development builds and `HORIZON_LAUNCHER_NO_SELF_UPDATE` never replace themselves.
+/// Development builds, fork builds (`no-self-update`, on by default) and runs with
+/// `HORIZON_LAUNCHER_NO_SELF_UPDATE` set never replace themselves.
 pub fn self_update_allowed() -> bool {
-    !cfg!(debug_assertions) && std::env::var_os("HORIZON_LAUNCHER_NO_SELF_UPDATE").is_none()
+    !cfg!(feature = "no-self-update")
+        && !cfg!(debug_assertions)
+        && std::env::var_os("HORIZON_LAUNCHER_NO_SELF_UPDATE").is_none()
 }
 
 /// The version in `horizon-launcher --version`'s output (`horizon-launcher 0.1.5`).
@@ -6528,6 +6553,7 @@ mod tests {
         let owner = account::Account {
             uuid: "069a79f444e94726a5befca90e38aaf5".into(),
             name: "Notch".into(),
+            provider: account::Provider::Microsoft,
             skin: None,
             cape: None,
         };

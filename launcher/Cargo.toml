@@ -71,7 +71,7 @@ horizon-theme = { path = "../crates/horizon-theme" }
 horizon-launcher-scenery = { path = "scenery" }
 # The engine, through the platform's public API (docs/layers.md): the pinned version, No AI, the preparer,
 # level.dat and servers.dat (the worlds and server lists of instances), and the official server's SRV record.
-horizon-platform = { path = "../crates/horizon-platform", features = ["prepare", "protocol", "world", "mod-build", "mod-index", "mod-prebuilt", "mod-runtime-process"] }
+horizon-platform = { path = "../crates/horizon-platform", features = ["prepare", "protocol", "world", "mod-build", "mod-index", "mod-prebuilt", "mod-runtime-process", "elyby"] }
 horizon-cosmetics = { path = "../crates/horizon-cosmetics" }
 glam = "0.30"
 # `horizon-launcher mcp`: the Model Context Protocol, shared with horizon-ctl and horizon-server.
@@ -138,6 +138,8 @@ winreg = "0.56"
 winresource = "0.1"
 
 [dev-dependencies]
+# The test HTTP server the Ely.by authserver tests answer with.
+horizon-elyby = { path = "../crates/horizon-elyby", features = ["mock"] }
 # The mod inventory's `Side` in tests (`mod_api::Side`, which the launcher does not depend on).
 horizon-mod-vocab = { path = "../crates/horizon-mod-vocab" }
 horizon-mod-api-gen = { path = "../crates/horizon-mod-api-gen" }

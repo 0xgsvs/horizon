@@ -2671,6 +2671,7 @@ dependencies = [
  "horizon-command",
  "horizon-controllers",
  "horizon-core",
+ "horizon-elyby",
  "horizon-guest-stack",
  "horizon-hdr",
  "horizon-hooks",
@@ -2798,6 +2799,15 @@ dependencies = [
  "libloading",
  "log",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "horizon-elyby"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]
@@ -3387,6 +3397,7 @@ version = "0.1.0"
 dependencies = [
  "horizon-bench",
  "horizon-core",
+ "horizon-elyby",
  "horizon-guest-stack",
  "horizon-hooks",
  "horizon-java-properties",

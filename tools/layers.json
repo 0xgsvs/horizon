@@ -38,6 +38,7 @@
     "horizon-splitscreen": "engine",
     "horizon-gamecontroller": "platform",
     "horizon-gameplay": "engine",
+    "horizon-elyby": "engine",
     "horizon-items": "engine",
     "horizon-narrator": "engine",
     "horizon-perf-format": "engine",

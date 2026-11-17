@@ -16,8 +16,6 @@
 pub mod elyby;
 pub mod session;
 mod storage;
-#[cfg(test)]
-mod http;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;

@@ -70,6 +70,9 @@ pub fn register() {
     horizon_game::set_icon_png(horizon_theme::ICON_PNG);
     horizon_game::set_launcher_download(horizon_addresses::LAUNCHER_DOWNLOAD);
     horizon_game::give_menu_look();
+    // The engine's Ely.by client holds no address of its own (engine code gets the Horizon
+    // layer's addresses passed in): the game's sign-in and --elyby-login use this one.
+    horizon_platform::elyby::set_built_in(horizon_addresses::ELYBY_AUTH);
     horizon_game::register_builtin_mod(horizon_game::BuiltinMod {
         built: horizon_inventory::BUILT,
         manifest_toml: horizon_inventory::MANIFEST_TOML,

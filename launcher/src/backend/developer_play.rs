@@ -97,6 +97,9 @@ pub fn client_with_refusal(
     crate::browser::horizon::before_play(&game_home());
     index_step.done();
     let mut cmd = client_command(tag);
+    // The launcher decides this launch's sign-in; a variable from its own environment says
+    // nothing about the game it starts.
+    cmd.env_remove(account::OFFLINE_ENV);
     let mut recheck = None;
     if let Some(session) = session {
         recheck = session.recheck;

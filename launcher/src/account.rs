@@ -2736,6 +2736,10 @@ impl Accounts {
     /// Sign out of an Ely.by account: the secrets leave the store, the account the list.
     pub fn remove_elyby(&mut self, store: &dyn SecretStore, uuid: &str) -> Result<(), String> {
         let _operation = session::lock(store)?;
+        // The token stops working on the authserver too, not only here (best effort).
+        if let Some(secrets) = elyby_secrets_in(store, uuid) {
+            elyby::invalidate(&secrets);
+        }
         store.delete(&elyby_key(uuid))?;
         self.accounts.retain(|a| a.uuid != uuid);
         if self.selected.as_deref() == Some(uuid) {
@@ -2796,6 +2800,12 @@ impl Accounts {
             .find(|a| a.uuid == uuid)
             .map(|a| a.provider)
             .unwrap_or(Provider::Microsoft);
+        if provider == Provider::ElyBy {
+            // The token stops working on the authserver too, not only here (best effort).
+            if let Some(secrets) = elyby_secrets_in(store, uuid) {
+                elyby::invalidate(&secrets);
+            }
+        }
         store.delete(&secret_key(provider, uuid))?;
         self.accounts.retain(|a| a.uuid != uuid);
         if self.selected.as_deref() == Some(uuid) {

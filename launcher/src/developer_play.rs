@@ -40,6 +40,7 @@ pub(crate) fn command(
         quick_play,
     } = plan;
     let mut cmd = backend::client_command(&tag);
+    cmd.env_remove(account::OFFLINE_ENV);
     let pass = match session {
         Ok(pass) => pass,
         Err(refused) => {

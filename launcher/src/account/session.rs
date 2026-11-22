@@ -267,10 +267,7 @@ fn read_any(store: &dyn SecretStore, uuid: &str) -> Result<Option<AnySecrets>, S
             serde_json::from_str(&text).map_err(|_| DAMAGED_SIGN_IN.to_string())?,
         )));
     }
-    if let Some(text) = store
-        .get(&elyby_key(uuid))
-        .map_err(|_| store_error())?
-    {
+    if let Some(text) = store.get(&elyby_key(uuid)).map_err(|_| store_error())? {
         return Ok(Some(AnySecrets::ElyBy(
             serde_json::from_str(&text).map_err(|_| DAMAGED_SIGN_IN.to_string())?,
         )));
@@ -358,8 +355,8 @@ fn statuses_within(
             uuids
                 .iter()
                 .enumerate()
-                .map(|(i, _)| {
-                    match parse_secret(found.get(i * 2).cloned().unwrap_or(Ok(None))) {
+                .map(
+                    |(i, _)| match parse_secret(found.get(i * 2).cloned().unwrap_or(Ok(None))) {
                         Ok(Some(secrets)) => Status::from_secrets(Some(&secrets)),
                         Ok(None) => match parse_elyby_secret(
                             found.get(i * 2 + 1).cloned().unwrap_or(Ok(None)),
@@ -369,8 +366,8 @@ fn statuses_within(
                             Err(e) => Status::failed(&e),
                         },
                         Err(e) => Status::failed(&e),
-                    }
-                })
+                    },
+                )
                 .collect(),
         )
     })();
@@ -653,7 +650,9 @@ pub fn join_server(who: &str, server_id: &str) -> Result<(), String> {
         .cloned()
         .ok_or("Sign in with a Minecraft account first.")?;
     if account.provider != Provider::Microsoft {
-        return Err("Only a Microsoft account can prove ownership to Mojang's session server.".into());
+        return Err(
+            "Only a Microsoft account can prove ownership to Mojang's session server.".into(),
+        );
     }
     join_server_with(
         &Endpoints::live(),

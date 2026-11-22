@@ -2812,42 +2812,51 @@ fn download_for(
         sources::Os::MacOs => "osx",
         sources::Os::Windows => "windows",
     };
-    match pass {
+    let owner = match pass {
         Ok(account::Launch {
             owner: Some((owner, _)),
             ..
-        }) => {
-            let name = owner.name;
-            log(format!(
-                "{name} owns Minecraft: downloading {v} from Mojang"
-            ));
-            mojang::download_http(pins, dir, os, mojang::JOBS, fetch, cancel, log).map_err(|e| {
-                format!("\n  • Horizon tried to download {v} from Mojang for {name}, but: {e}")
-            })
-        }
+        }) => Some(owner.name),
         // The fork build may fetch the files without an ownership check.
-        Ok(_) | Err(_) if cfg!(feature = "download-without-owner") => {
-            log(format!("Downloading {v} from Mojang"));
-            mojang::download_http(pins, dir, os, mojang::JOBS, fetch, cancel, log).map_err(|e| {
-                format!("\n  • Horizon tried to download {v} from Mojang, but: {e}")
-            })
-        }
+        Ok(_) | Err(_) if cfg!(feature = "download-without-owner") => None,
         // An owner by its last answer, who can't be asked now.
-        Ok(pass) => Err(format!(
-            "\n  • Downloading {v} from Mojang needs your Microsoft account, which could not be \
-             checked: {}",
-            pass.offline.unwrap_or_default()
-        )),
-        Err(_) if signed_in => Err(
-            "\n  • No signed-in account owns Minecraft: Java Edition, so Horizon can't download it."
-                .into(),
-        ),
-        Err(_) => Err(crate::i18n::trf(
-            "\n  • Sign in with a Microsoft account that owns Minecraft: Java Edition to download \
-             {version} from Mojang.",
-            &[("version", v)],
-        )),
+        Ok(pass) => {
+            return Err(format!(
+                "\n  • Downloading {v} from Mojang needs your Microsoft account, which could not \
+                 be checked: {}",
+                pass.offline.unwrap_or_default()
+            ))
+        }
+        Err(_) if signed_in => {
+            return Err(
+                "\n  • No signed-in account owns Minecraft: Java Edition, so Horizon can't \
+                 download it."
+                    .into(),
+            )
+        }
+        Err(_) => {
+            return Err(crate::i18n::trf(
+                "\n  • Sign in with a Microsoft account that owns Minecraft: Java Edition to \
+                 download {version} from Mojang.",
+                &[("version", v)],
+            ))
+        }
+    };
+    if let Some(name) = &owner {
+        log(format!(
+            "{name} owns Minecraft: downloading {v} from Mojang"
+        ));
+    } else {
+        log(format!("Downloading {v} from Mojang"));
     }
+    mojang::download_http(pins, dir, os, mojang::JOBS, fetch, cancel, log).map_err(
+        |e| match owner {
+            Some(name) => {
+                format!("\n  • Horizon tried to download {v} from Mojang for {name}, but: {e}")
+            }
+            None => format!("\n  • Horizon tried to download {v} from Mojang, but: {e}"),
+        },
+    )
 }
 
 /// The folder of the Microsoft Store's Minecraft Launcher (the one Windows offers, and the Xbox
@@ -6501,6 +6510,10 @@ mod tests {
     /// account the services said owns the game: never without one, and never past the gate by
     /// the developer option (`Settings::dev_offline`), whose pass has no owner.
     #[test]
+    #[cfg_attr(
+        feature = "download-without-owner",
+        ignore = "fork build fetches Mojang files without an owner"
+    )]
     fn mojang_downloads_only_for_an_owner() {
         let dir = std::env::temp_dir().join(format!("horizon-owner-only-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -6533,7 +6546,7 @@ mod tests {
         assert_eq!(
             remedies,
             "\n  • Play 26.3 once in the official Minecraft launcher, or in Prism Launcher, \
-             MultiMC, the Modrinth App, ATLauncher, GDLauncher or Dawn Client, then prepare again.\
+             PineconeMC, MultiMC, the Modrinth App, ATLauncher, GDLauncher or Dawn Client, then prepare again.\
              \n  • Or choose the folder where your launcher keeps Minecraft 26.3 (Minecraft \
              folder › Choose… in the launcher, --minecraft on the command line).\
              \n  • Sign in with a Microsoft account that owns Minecraft: Java Edition to download \
@@ -8804,13 +8817,18 @@ pub fn {f}("
 
     #[test]
     fn new_versions_install_automatically_unless_turned_off() {
+        let automatic = !cfg!(feature = "no-auto-install");
         // No settings file, an old one that never mentioned it, and 0.1.1's default `false`.
-        assert!(Settings::parse("").auto_install());
-        assert!(Settings::parse("{}").auto_install());
-        assert!(
-            Settings::parse(r#"{"selected": "v2026.10.13", "auto_install": false}"#).auto_install()
+        assert_eq!(Settings::parse("").auto_install(), automatic);
+        assert_eq!(Settings::parse("{}").auto_install(), automatic);
+        assert_eq!(
+            Settings::parse(r#"{"selected": "v2026.10.13", "auto_install": false}"#).auto_install(),
+            automatic
         );
-        assert!(Settings::parse(r#"{"install_new_versions": true}"#).auto_install());
+        assert_eq!(
+            Settings::parse(r#"{"install_new_versions": true}"#).auto_install(),
+            automatic
+        );
         assert!(!Settings::parse(r#"{"install_new_versions": false}"#).auto_install());
         // Saving after the player turned it off keeps it off.
         let off = Settings {

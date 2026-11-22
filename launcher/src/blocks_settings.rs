@@ -1000,7 +1000,7 @@ impl Launcher {
                     .ely_sign_in_target
                     .as_ref()
                     .filter(|a| a.uuid == uuid)
-                    .and_then(|_| match self.ely_state.as_ref() {
+                    .and(match self.ely_state.as_ref() {
                         Some(ElySignInState::Starting) => Some("Signing in to Ely.by…"),
                         _ => None,
                     }),

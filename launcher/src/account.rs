@@ -2646,7 +2646,9 @@ impl Accounts {
     pub fn has_owner(&self, store: &dyn SecretStore) -> bool {
         // The selected account first: it owning the game ends the search after one account's
         // item, without waiting for any other keychain reads.
-        let selected = self.selected().filter(|a| a.provider == Provider::Microsoft);
+        let selected = self
+            .selected()
+            .filter(|a| a.provider == Provider::Microsoft);
         if let Some(account) = selected {
             if secrets_in(store, &account.uuid).is_some_and(|s| s.owns) {
                 return true;
@@ -3532,18 +3534,13 @@ impl ElySignIn {
                     accounts.offline_play = offline;
                 }
                 accounts.save()?;
-                Ok::<_, String>(
-                    accounts
-                        .find(&profile.uuid)
-                        .cloned()
-                        .unwrap_or(Account {
-                            uuid: profile.uuid,
-                            name: profile.name,
-                            provider: Provider::ElyBy,
-                            skin: None,
-                            cape: None,
-                        }),
-                )
+                Ok::<_, String>(accounts.find(&profile.uuid).cloned().unwrap_or(Account {
+                    uuid: profile.uuid,
+                    name: profile.name,
+                    provider: Provider::ElyBy,
+                    skin: None,
+                    cape: None,
+                }))
             })();
             match saved {
                 Ok(account) => set(ElySignInState::Done(Ok(account))),
@@ -3633,7 +3630,9 @@ fn elyby_session_for_game(
             ));
         }
         if let Err(e) = renewed.save() {
-            log_line(format_args!("Horizon: the Ely.by account is not saved: {e}"));
+            log_line(format_args!(
+                "Horizon: the Ely.by account is not saved: {e}"
+            ));
         }
     }
     let env = split_sessions(game_home, accounts, Some(&account.uuid));
@@ -3818,7 +3817,11 @@ fn account_sessions_until(
                 list.push(skipped("Sign in again in the launcher."));
                 continue;
             };
-            if let Some(a) = accounts.accounts.iter_mut().find(|a| a.uuid == account.uuid) {
+            if let Some(a) = accounts
+                .accounts
+                .iter_mut()
+                .find(|a| a.uuid == account.uuid)
+            {
                 a.name = profile.name.clone();
             }
             if let Ok(text) = serde_json::to_string(&fresh) {

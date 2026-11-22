@@ -1149,9 +1149,7 @@ impl Launcher {
         };
         self.ely_state = Some(ElySignInState::Starting);
         self.ely_sign_in = Some(match &self.ely_sign_in_target {
-            Some(target) => {
-                ElySignIn::start_for(target.clone(), login, password, code)
-            }
+            Some(target) => ElySignIn::start_for(target.clone(), login, password, code),
             None => ElySignIn::start(login, password, code),
         });
     }

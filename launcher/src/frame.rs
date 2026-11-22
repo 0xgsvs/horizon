@@ -1075,9 +1075,7 @@ impl Launcher {
                     .hover(|s| s.bg(white(fill::BUTTON_HOVER)))
                     .cursor_pointer()
                     .when(!tight, |d| {
-                        d.child(
-                            ui::text(14., FontWeight::MEDIUM, ink::FULL).child(tr("Sign in")),
-                        )
+                        d.child(ui::text(14., FontWeight::MEDIUM, ink::FULL).child(tr("Sign in")))
                     })
                     .when(tight, |d| d.tooltip(ui::tip(tr("Sign in"))))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {

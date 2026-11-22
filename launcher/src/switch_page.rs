@@ -192,43 +192,46 @@ impl Launcher {
                     })),
             );
         }
-        menu = menu.child(div().my(px(6.)).h(px(1.)).bg(t.rule)).child(
-            div()
-                .id("account-add")
-                .flex()
-                .items_center()
-                .h(px(32.))
-                .px(px(10.))
-                .rounded(px(theme::RADIUS))
-                .text_size(px(theme::LABEL.px))
-                .text_color(t.muted)
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.plate_soft).text_color(t.ink))
-                .child(tr("Add account"))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.account_menu = false;
-                    this.open_provider();
-                    cx.notify();
-                })),
-        ).child(
-            div()
-                .id("account-manage")
-                .flex()
-                .items_center()
-                .h(px(32.))
-                .px(px(10.))
-                .rounded(px(theme::RADIUS))
-                .text_size(px(theme::LABEL.px))
-                .text_color(t.muted)
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.plate_soft).text_color(t.ink))
-                .child(tr("Manage accounts"))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.account_menu = false;
-                    this.go(Page::Settings);
-                    cx.notify();
-                })),
-        );
+        menu = menu
+            .child(div().my(px(6.)).h(px(1.)).bg(t.rule))
+            .child(
+                div()
+                    .id("account-add")
+                    .flex()
+                    .items_center()
+                    .h(px(32.))
+                    .px(px(10.))
+                    .rounded(px(theme::RADIUS))
+                    .text_size(px(theme::LABEL.px))
+                    .text_color(t.muted)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.plate_soft).text_color(t.ink))
+                    .child(tr("Add account"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.account_menu = false;
+                        this.open_provider();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("account-manage")
+                    .flex()
+                    .items_center()
+                    .h(px(32.))
+                    .px(px(10.))
+                    .rounded(px(theme::RADIUS))
+                    .text_size(px(theme::LABEL.px))
+                    .text_color(t.muted)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.plate_soft).text_color(t.ink))
+                    .child(tr("Manage accounts"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.account_menu = false;
+                        this.go(Page::Settings);
+                        cx.notify();
+                    })),
+            );
         Some(gpui::deferred(menu).with_priority(1))
     }
 }

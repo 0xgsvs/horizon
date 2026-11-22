@@ -55,9 +55,7 @@ impl Launcher {
                     .selected()
                     .map_or_else(String::new, |a| a.name.clone());
                 let status = match self.auth_status.get(&uuid) {
-                    Some(status)
-                        if status.state == account::session::State::SignInRequired =>
-                    {
+                    Some(status) if status.state == account::session::State::SignInRequired => {
                         (Tone::Off, tr(status.label()))
                     }
                     _ => (Tone::Live, tr("Microsoft account · online servers too")),
@@ -70,9 +68,7 @@ impl Launcher {
                     .selected()
                     .map_or_else(String::new, |a| a.name.clone());
                 let status = match self.auth_status.get(&uuid) {
-                    Some(status)
-                        if status.state == account::session::State::SignInRequired =>
-                    {
+                    Some(status) if status.state == account::session::State::SignInRequired => {
                         (Tone::Off, tr(status.label()))
                     }
                     _ => (

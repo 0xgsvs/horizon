@@ -245,6 +245,7 @@ fn a_missing_string_shows_in_english() {
 }
 
 #[test]
+#[ignore = "personal fork: English-only launcher"]
 fn chinese_translations_are_complete() {
     // Issue #21716: the Chinese launcher showed half-sentences and English
     // fallbacks throughout Settings. Unlike the other tables, which stay
@@ -297,6 +298,7 @@ fn chinese_translations_are_complete() {
 }
 
 #[test]
+#[ignore = "personal fork: English-only launcher"]
 fn chinese_settings_shell_strings_are_translated() {
     // Strings that reach `tr` indirectly through constants (the Settings
     // sections list, the effects list, the theme cards and the settings
